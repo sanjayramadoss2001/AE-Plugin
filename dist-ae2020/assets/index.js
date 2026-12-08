@@ -82128,14 +82128,20 @@ var kK = Object[_0x332234(0xf4f)],
     show("Preparing audio...");
     try {
       const res = await api.transcribe(file, (msg) => show(msg));
-      // Free offline AI groups the words by meaning (falls back to the rules on any problem).
-      if (api.getStatus().aiInstalled && res && res.words && res.words.length) {
-        show("Grouping captions by meaning (offline AI)...");
+      // Claude (the user's Claude Code login) fixes names, slang, spelling and punctuation word by word,
+      // so every word keeps its timing. On any problem the captions stay as transcribed.
+      const C = window.LeoClaude;
+      const cs = C && C.getStatus();
+      if (cs && cs.found && cs.fixText && res && res.words && res.words.length) {
+        show("Fixing caption text with Claude...");
         try {
-          await api.groupWithAI(res.words, null, (i, n) =>
-            n > 1 && show("Grouping captions by meaning (offline AI)... " + (i + 1) + "/" + n),
-          );
-        } catch (e) {}
+          res.words = await C.fixWords(res.words, (i, n) => n > 1 && show("Fixing caption text with Claude... " + (i + 1) + "/" + n));
+          res.text = res.words.map((w) => w.text).join(" ");
+        } catch (e) {
+          _0x43c87d["info"]("Claude could not fix the caption text", {
+            description: (e && e.message ? e.message : String(e)) + " Captions use the text as transcribed.",
+          });
+        }
       }
       return res;
     } finally {
@@ -82237,33 +82243,7 @@ var kK = Object[_0x332234(0xf4f)],
               }),
             ],
           }),
-        api.installAI &&
-          J["jsxs"]("div", {
-            children: [
-              J["jsx"]("label", { className: label, children: "AI grouping (free, offline)" }),
-              s.aiInstalled
-                ? J["jsx"]("div", {
-                    className: hint,
-                    children:
-                      "On: captions follow the meaning of what is said (\"I was just trolling\" | \"the song is actually fire\"). Runs on this PC, no internet, no cost.",
-                  })
-                : J["jsx"](_0x14db90, {
-                    onClick: async () => {
-                      try {
-                        await api.installAI();
-                        _0x43c87d["success"]("AI grouping ready");
-                      } catch (e) {
-                        _0x43c87d["error"]("Download failed", { description: e && e.message ? e.message : String(e) });
-                      }
-                    },
-                    variant: "secondary",
-                    disabled: s.installing,
-                    className:
-                      "h-8 w-full text-[10px] font-mono border border-violet-300/20 bg-violet-400/8 hover:border-violet-300/35 hover:bg-violet-400/12",
-                    children: "Download AI grouping (" + s.aiMB + " MB, free, one time)",
-                  }),
-            ],
-          }),
+        J["jsx"](_leoClaudeSetup, {}),
         s.installing &&
           J["jsxs"]("div", {
             children: [
@@ -82857,6 +82837,35 @@ var kK = Object[_0x332234(0xf4f)],
         sync: true,
       };
     });
+    return _leoSrtFinish(cues, out);
+  }
+  // Claude's answer: [first, last] transcript word indexes per subtitle (null = not spoken).
+  function _leoSrtFromSpans(cues, words, spans) {
+    // Grow each span over next-door words nobody claimed that are this subtitle's own words
+    // ("hi hi hi" given only the first "Hi." also takes the second one).
+    spans = spans.map((sp) => (sp ? sp.slice() : null));
+    const claimedBy = new Int32Array(words.length).fill(-1);
+    spans.forEach((sp, i) => {
+      if (sp) for (let k = sp[0]; k <= sp[1]; k++) claimedBy[k] = i;
+    });
+    const fits = (i, k) => {
+      const w = _leoSrtNorm(String(words[k].text || "").trim());
+      return !!w && String(cues[i].t).split(/\s+/).some((t) => _leoSrtSim(_leoSrtNorm(t), w) > 0);
+    };
+    spans.forEach((sp, i) => {
+      if (!sp) return;
+      while (sp[1] + 1 < words.length && claimedBy[sp[1] + 1] === -1 && fits(i, sp[1] + 1)) claimedBy[++sp[1]] = i;
+      while (sp[0] - 1 >= 0 && claimedBy[sp[0] - 1] === -1 && fits(i, sp[0] - 1)) claimedBy[--sp[0]] = i;
+    });
+    const out = cues.map((c, i) => {
+      const sp = spans[i];
+      if (!sp) return { s: c.s, e: c.e, t: c.t, sync: false };
+      return { s: Number(words[sp[0]].start), e: Number(words[sp[1]].end), t: c.t, sync: true };
+    });
+    return _leoSrtFinish(cues, out);
+  }
+  // Shared tail of both matchers: place unmatched subtitles, add a short hold, remove overlaps.
+  function _leoSrtFinish(cues, out) {
     // Subtitles without a match keep their place relative to the matched ones around them.
     const shiftAt = (ci) => {
       let p = ci - 1;
@@ -82901,7 +82910,10 @@ var kK = Object[_0x332234(0xf4f)],
   // Exports the comp audio, transcribes it on this PC, and syncs the cues to it.
   async function _leoSrtSyncToComp(cues) {
     const api = window.LeoOfflineCaptions;
-    if (!api || !api.getStatus().ready)
+    const st = api ? api.getStatus() : null;
+    // Always the most accurate installed Whisper model: crowds, music and accents need it.
+    const best = st ? ["turbo", "small", "base"].filter((id) => st.installedModels.indexOf(id) !== -1)[0] : null;
+    if (!st || !st.engineInstalled || !best)
       throw new Error("Sync listens to the audio with the offline caption model. Download it in Captions > Caption Setup first.");
     const toastId = "leo-srt-sync";
     const show = (msg) => {
@@ -82923,10 +82935,25 @@ var kK = Object[_0x332234(0xf4f)],
       } catch (e) {}
       const file = new File([bytes], info.name, { type: "audio/wav" });
       const language = _leoSrtGuessLanguage(cues);
-      const heard = await api.transcribe(file, (msg) => show(msg), { language: language });
+      const heard = await api.transcribe(file, (msg) => show(msg), { language: language, model: best, suppressNonSpeech: true });
       if (!heard || !heard.words || !heard.words.length) throw new Error("No speech was heard in this comp's audio.");
       show("Matching subtitles to the speech...");
-      const r = _leoSrtSyncCues(cues, heard.words);
+      let r = _leoSrtSyncCues(cues, heard.words);
+      // Claude reads past slang, paraphrases and misheard words ("Pikachu" = "peek a chew") when the
+      // word matcher leaves subtitles out. Its answer is used only when it matches more.
+      const C = window.LeoClaude;
+      if (r.synced < cues.length && C && C.getStatus().found && C.getStatus().srtMatch && heard.words.length <= 6000 && cues.length <= 2000) {
+        show("Asking Claude to match the subtitles...");
+        try {
+          const rc = _leoSrtFromSpans(cues, heard.words, await C.matchSrt(cues, heard.words));
+          if (rc.synced > r.synced) {
+            rc.byClaude = true;
+            r = rc;
+          }
+        } catch (e) {
+          r.claudeError = e && e.message ? e.message : String(e);
+        }
+      }
       r.heard = heard.words.map((w) => String(w.text || "").trim()).join(" ");
       r.heardLanguage = heard.language || language;
       return r;
@@ -82936,6 +82963,50 @@ var kK = Object[_0x332234(0xf4f)],
       } catch (e) {}
     }
   }
+  // Live Claude Code status (leo-claude.js) for panels that show it.
+  function _leoUseClaudeStatus() {
+    const R = _0x4c7c86;
+    const C = window.LeoClaude;
+    const [s, setS] = R["useState"](C ? C.getStatus() : null);
+    R["useEffect"](() => (C ? C.subscribe(setS) : undefined), []);
+    return s;
+  }
+  // Caption Setup: Claude Code connection + what it does for captions.
+  function _leoClaudeSetup() {
+    const J = _0xf553ed;
+    const C = window.LeoClaude;
+    const s = _leoUseClaudeStatus();
+    if (!C || !s) return null;
+    const hint = "mt-1 text-[9px] font-mono leading-relaxed text-muted-foreground/85";
+    const label = "mb-1 block text-[9px] font-mono uppercase tracking-[0.14em] text-cyan-100/75";
+    const toggle = (on, text, set) =>
+      J["jsxs"]("label", {
+        className: hint,
+        style: { display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer" },
+        children: [J["jsx"]("input", { type: "checkbox", checked: !!on, onChange: (e) => set(e.target.checked), style: { marginTop: 2 } }), text],
+      });
+    return J["jsxs"]("div", {
+      children: [
+        J["jsx"]("label", { className: label, children: "Claude (your Claude Code login)" }),
+        J["jsx"]("div", {
+          className: hint,
+          style: { marginTop: 0, color: s.found ? "hsl(155 70% 65%)" : s.checking ? undefined : "hsl(42 95% 62%)" },
+          children: s.checking ? "Looking for Claude Code..." : s.found ? "● Connected · " + s.version : s.error || "Claude Code was not found.",
+        }),
+        s.found && toggle(s.fixText, "Fix caption text with Claude after transcribing: names, places, slang, spelling, punctuation. Timing stays the same.", C.setFixText),
+        s.found && toggle(s.srtMatch, "SRT sync: let Claude match subtitles the word matcher misses.", C.setSrtMatch),
+        !s.found &&
+          !s.checking &&
+          J["jsx"]("button", {
+            type: "button",
+            onClick: () => C.check(),
+            className: hint,
+            style: { textDecoration: "underline", cursor: "pointer" },
+            children: "Check again",
+          }),
+      ],
+    });
+  }
   let _leoSrtLoaded = null; // { name, cues } - kept while the panel is open
   function _leoSrtPanel() {
     const J = _0xf553ed;
@@ -82944,6 +83015,7 @@ var kK = Object[_0x332234(0xf4f)],
     const [atPlayhead, setAtPlayhead] = R["useState"](false);
     const [busy, setBusy] = R["useState"](false);
     const [over, setOver] = R["useState"](false);
+    const claude = _leoUseClaudeStatus();
     const read = (f) => {
       if (!f) return;
       if (!/\.srt$/i.test(f.name || "")) {
@@ -82975,13 +83047,16 @@ var kK = Object[_0x332234(0xf4f)],
         if (!r.synced) {
           const sample = r.heard.length > 140 ? r.heard.slice(0, 140) + "..." : r.heard;
           throw new Error(
-            "None of the subtitles matched the speech. The model heard (" + r.heardLanguage + "): “" + sample + "”",
+            "None of the subtitles matched the speech. The model heard (" + r.heardLanguage + "): “" + sample + "”" +
+              (r.claudeError ? " Claude: " + r.claudeError : ""),
           );
         }
         setLoaded({ name: file.name, cues: r.cues, orig: file.orig, synced: r.synced });
         const rest = r.cues.length - r.synced;
-        _0x43c87d["success"]("Synced " + r.synced + " of " + r.cues.length + " subtitles to the audio", {
-          description: rest ? rest + " not heard in the audio (music, sounds) are placed between their neighbours." : "Every subtitle matched the speech.",
+        _0x43c87d["success"]("Synced " + r.synced + " of " + r.cues.length + " subtitles to the audio" + (r.byClaude ? " (matched by Claude)" : ""), {
+          description:
+            (rest ? rest + " not heard in the audio (music, sounds) are placed between their neighbours." : "Every subtitle matched the speech.") +
+            (r.claudeError ? " Claude could not help: " + r.claudeError : ""),
         });
       } catch (e) {
         _0x43c87d["error"]("SRT sync failed", { description: e && e.message ? e.message : String(e) });
@@ -83120,9 +83195,24 @@ var kK = Object[_0x332234(0xf4f)],
                 className: hint,
                 children:
                   file.synced === null
-                    ? "Finds the speech in your video/audio and snaps each subtitle exactly onto it. Text is not changed. Uses the offline caption model."
+                    ? "Finds the speech in your video/audio and snaps each subtitle exactly onto it. Text is not changed. Whisper listens on this PC" +
+                      (claude && claude.found && claude.srtMatch ? "; Claude matches lines the words alone miss." : ".")
                     : "Synced: " + file.synced + " of " + file.cues.length + " matched the speech (blue), the rest are placed between them (amber).",
               }),
+              claude &&
+                claude.found &&
+                J["jsxs"]("label", {
+                  className: hint,
+                  style: { display: "flex", alignItems: "center", gap: 6, cursor: "pointer" },
+                  children: [
+                    J["jsx"]("input", {
+                      type: "checkbox",
+                      checked: !!claude.srtMatch,
+                      onChange: (e) => window.LeoClaude.setSrtMatch(e.target.checked),
+                    }),
+                    "Use Claude for lines the word matcher misses",
+                  ],
+                }),
             ],
           }),
         file &&
