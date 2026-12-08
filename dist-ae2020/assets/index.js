@@ -82622,6 +82622,228 @@ var kK = Object[_0x332234(0xf4f)],
     const s = sec - m * 60;
     return m + ":" + (s < 10 ? "0" : "") + s.toFixed(1);
   }
+  // ---- SRT sync: move each subtitle onto where its words are actually spoken in the comp audio ----
+  function _leoSrtNorm(w) {
+    return String(w || "")
+      .toLowerCase()
+      .replace(/[’'`´]/g, "")
+      .replace(/[.,!?;:"“”‘()\[\]{}…\-–—*#&%$@^~|\\/<>=+_¿¡«»]/g, "");
+  }
+  // 2 = same word, 1 = close spelling (transcription slips), 0 = different.
+  function _leoSrtSim(a, b) {
+    if (a === b) return 2;
+    if (a.length < 3 || b.length < 3 || a.charAt(0) !== b.charAt(0) || Math.abs(a.length - b.length) > 2) return 0;
+    let prev = [];
+    for (let j = 0; j <= b.length; j++) prev.push(j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1)));
+      }
+      prev = cur;
+    }
+    return prev[b.length] <= Math.max(1, Math.floor(Math.max(a.length, b.length) / 4)) ? 1 : 0;
+  }
+  // Word alignment with free gaps at both ends (the SRT or the audio may have extra parts).
+  // A, B = arrays of word ids; sims(aId) -> Int8Array over B ids. Returns [[ai, bi], ...] for matched words.
+  function _leoSrtAlign(A, B, sims) {
+    const n = A.length;
+    const m = B.length;
+    if (!n || !m) return [];
+    const W = m + 1;
+    const dir = new Uint8Array((n + 1) * W);
+    let prev = new Int32Array(W);
+    let cur = new Int32Array(W);
+    let best = -1;
+    let bi = 0;
+    let bj = 0;
+    for (let i = 1; i <= n; i++) {
+      const row = sims(A[i - 1]);
+      cur[0] = 0;
+      for (let j = 1; j <= m; j++) {
+        const s = row[B[j - 1]];
+        const diag = prev[j - 1] + (s === 2 ? 2 : s === 1 ? 1 : -1);
+        const up = prev[j] - 1;
+        const left = cur[j - 1] - 1;
+        let v = diag;
+        let d = 1;
+        if (up > v) {
+          v = up;
+          d = 2;
+        }
+        if (left > v) {
+          v = left;
+          d = 3;
+        }
+        cur[j] = v;
+        dir[i * W + j] = d;
+      }
+      if (cur[m] > best) {
+        best = cur[m];
+        bi = i;
+        bj = m;
+      }
+      if (i === n) {
+        for (let j = 1; j <= m; j++) {
+          if (cur[j] > best) {
+            best = cur[j];
+            bi = n;
+            bj = j;
+          }
+        }
+      }
+      const t = prev;
+      prev = cur;
+      cur = t;
+    }
+    const pairs = [];
+    let i = bi;
+    let j = bj;
+    while (i > 0 && j > 0) {
+      const d = dir[i * W + j];
+      if (d === 1) {
+        if (sims(A[i - 1])[B[j - 1]] > 0) pairs.push([i - 1, j - 1]);
+        i--;
+        j--;
+      } else if (d === 2) i--;
+      else j--;
+    }
+    return pairs.reverse();
+  }
+  // cues [{s,e,t}], words [{text,start,end}] in comp time -> { cues: [{s,e,t,sync}], synced }
+  function _leoSrtSyncCues(cues, words) {
+    const ids = new Map();
+    const names = [];
+    const idOf = (w) => {
+      if (!ids.has(w)) {
+        ids.set(w, names.length);
+        names.push(w);
+      }
+      return ids.get(w);
+    };
+    const srt = []; // { id, idx } - every subtitle word in order
+    const cueToks = cues.map(() => []);
+    cues.forEach((c, ci) => {
+      String(c.t)
+        .split(/(?:\s|–|—|--)+/)
+        .map(_leoSrtNorm)
+        .filter(Boolean)
+        .forEach((w) => {
+          const tok = { id: idOf(w), idx: srt.length };
+          srt.push(tok);
+          cueToks[ci].push(tok);
+        });
+    });
+    const heard = [];
+    (words || []).forEach((w, wi) => {
+      const n = _leoSrtNorm(String(w.text || "").trim());
+      if (n && isFinite(w.start) && isFinite(w.end)) heard.push({ id: idOf(n), wi: wi });
+    });
+    const bIds = Array.from(new Set(heard.map((h) => h.id)));
+    const simCache = new Map();
+    const sims = (aId) => {
+      let row = simCache.get(aId);
+      if (!row) {
+        row = new Int8Array(names.length);
+        for (let k = 0; k < bIds.length; k++) row[bIds[k]] = _leoSrtSim(names[aId], names[bIds[k]]);
+        simCache.set(aId, row);
+      }
+      return row;
+    };
+    const A = srt.map((x) => x.id);
+    const B = heard.map((x) => x.id);
+    const match = new Int32Array(A.length).fill(-1);
+    if (A.length * B.length <= 16e6) {
+      _leoSrtAlign(A, B, sims).forEach((p) => (match[p[0]] = p[1]));
+    } else {
+      // Long files: walk through in pieces, each piece searched just after where the last one matched.
+      let pos = 0;
+      for (let a = 0; a < A.length; a += 600) {
+        const b = Math.min(A.length, a + 600);
+        const end = Math.min(B.length, pos + (b - a) * 2 + 400);
+        const pairs = _leoSrtAlign(A.slice(a, b), B.slice(pos, end), sims);
+        pairs.forEach((p) => (match[a + p[0]] = pos + p[1]));
+        if (pairs.length) pos = pos + pairs[pairs.length - 1][1] + 1;
+      }
+    }
+    const perWord = 0.25; // seconds for subtitle words the audio match missed at a subtitle's edges
+    const out = cues.map((c, ci) => {
+      const toks = cueToks[ci];
+      const hits = toks.map((x, k) => ({ k: k, b: match[x.idx] })).filter((h) => h.b >= 0);
+      if (!toks.length || hits.length < Math.max(1, Math.ceil(toks.length * 0.3))) return { s: c.s, e: c.e, t: c.t, sync: false };
+      const first = words[heard[hits[0].b].wi];
+      const last = words[heard[hits[hits.length - 1].b].wi];
+      return {
+        s: Number(first.start) - hits[0].k * perWord,
+        e: Number(last.end) + (toks.length - 1 - hits[hits.length - 1].k) * perWord,
+        t: c.t,
+        sync: true,
+      };
+    });
+    // Subtitles without a match keep their place relative to the matched ones around them.
+    const shiftAt = (ci) => {
+      let p = ci - 1;
+      while (p >= 0 && !out[p].sync) p--;
+      let q = ci + 1;
+      while (q < out.length && !out[q].sync) q++;
+      const dp = p >= 0 ? out[p].s - cues[p].s : null;
+      const dq = q < out.length ? out[q].s - cues[q].s : null;
+      if (dp === null && dq === null) return 0;
+      if (dp === null) return dq;
+      if (dq === null) return dp;
+      const span = cues[q].s - cues[p].s;
+      return span > 0 ? dp + (dq - dp) * ((cues[ci].s - cues[p].s) / span) : dp;
+    };
+    const shifts = out.map((c, ci) => (c.sync ? 0 : shiftAt(ci)));
+    out.forEach((c, ci) => {
+      if (!c.sync) {
+        c.s += shifts[ci];
+        c.e += shifts[ci];
+      }
+    });
+    for (let i = 0; i < out.length; i++) {
+      const c = out[i];
+      c.s = Math.max(0, c.s);
+      c.e = Math.max(c.s + 0.3, c.e + 0.15); // brief hold after the last word
+      const next = out[i + 1];
+      if (next && c.e > Math.max(0, next.s)) c.e = Math.max(c.s + 0.1, next.s);
+    }
+    return { cues: out, synced: out.filter((c) => c.sync).length };
+  }
+  // Exports the comp audio, transcribes it on this PC, and syncs the cues to it.
+  async function _leoSrtSyncToComp(cues) {
+    const api = window.LeoOfflineCaptions;
+    if (!api || !api.getStatus().ready)
+      throw new Error("Sync listens to the audio with the offline caption model. Download it in Captions > Caption Setup first.");
+    const toastId = "leo-srt-sync";
+    const show = (msg) => {
+      try {
+        _0x43c87d["loading"](msg, { id: toastId, duration: Infinity });
+      } catch (e) {}
+    };
+    show("Exporting the comp audio...");
+    try {
+      const res = String((await _0xc1c86d("leoRenderCompAudio()")) || "");
+      if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load SRT sync.");
+      if (!res || _0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, "") || "Could not export the comp audio.");
+      const info = JSON.parse(res);
+      const req = window.require || (window.cep_node && window.cep_node.require);
+      const fs = req("fs");
+      const bytes = fs.readFileSync(info.path);
+      try {
+        fs.unlinkSync(info.path);
+      } catch (e) {}
+      const file = new File([bytes], info.name, { type: "audio/wav" });
+      const heard = await api.transcribe(file, (msg) => show(msg));
+      if (!heard || !heard.words || !heard.words.length) throw new Error("No speech was heard in this comp's audio.");
+      show("Matching subtitles to the speech...");
+      return _leoSrtSyncCues(cues, heard.words);
+    } finally {
+      try {
+        _0x43c87d["dismiss"](toastId);
+      } catch (e) {}
+    }
+  }
   let _leoSrtLoaded = null; // { name, cues } - kept while the panel is open
   function _leoSrtPanel() {
     const J = _0xf553ed;
@@ -82643,18 +82865,39 @@ var kK = Object[_0x332234(0xf4f)],
           _0x43c87d["error"]("No subtitles found", { description: f.name + " has no readable subtitles." });
           return;
         }
-        _leoSrtLoaded = { name: f.name, cues: cues };
+        _leoSrtLoaded = { name: f.name, cues: cues, orig: cues, synced: null };
         setFile(_leoSrtLoaded);
       };
       fr.onerror = () => _0x43c87d["error"]("Couldn't read " + f.name);
       fr.readAsText(f, "utf-8");
     };
+    const setLoaded = (next) => {
+      _leoSrtLoaded = next;
+      setFile(next);
+    };
+    const sync = async () => {
+      if (busy || !file) return;
+      setBusy("sync");
+      try {
+        const r = await _leoSrtSyncToComp(file.orig);
+        setLoaded({ name: file.name, cues: r.cues, orig: file.orig, synced: r.synced });
+        if (!r.synced) throw new Error("None of the subtitles matched the speech in this comp. Is it the right SRT for this video?");
+        const rest = r.cues.length - r.synced;
+        _0x43c87d["success"]("Synced " + r.synced + " of " + r.cues.length + " subtitles to the audio", {
+          description: rest ? rest + " not heard in the audio (music, sounds) are placed between their neighbours." : "Every subtitle matched the speech.",
+        });
+      } catch (e) {
+        _0x43c87d["error"]("SRT sync failed", { description: e && e.message ? e.message : String(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
     const push = async () => {
       if (busy || !file) return;
-      setBusy(true);
+      setBusy("push");
       try {
         const data = JSON.stringify(file.cues).split(String.fromCharCode(0x2028)).join("\\u2028").split(String.fromCharCode(0x2029)).join("\\u2029");
-        const res = String((await _0xc1c86d("leoImportSrtLayers(" + data + "," + (atPlayhead ? "true" : "false") + ")")) || "");
+        const res = String((await _0xc1c86d("leoImportSrtLayers(" + data + "," + (atPlayhead && file.synced === null ? "true" : "false") + ")")) || "");
         if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load the SRT tab.");
         if (_0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, ""));
         _0x43c87d["success"](res, { description: "Ctrl+Z removes them." });
@@ -82746,7 +82989,16 @@ var kK = Object[_0x332234(0xf4f)],
                   className: "font-mono",
                   style: { display: "flex", gap: 8, padding: "3px 9px", fontSize: 10, lineHeight: 1.4 },
                   children: [
-                    J["jsx"]("span", { className: "text-muted-foreground", style: { flexShrink: 0, width: 44 }, children: _leoSrtClock(c.s) }),
+                    J["jsx"]("span", {
+                      className: file.synced === null ? "text-muted-foreground" : "",
+                      style: {
+                        flexShrink: 0,
+                        width: 44,
+                        color: file.synced === null ? undefined : c.sync ? "hsl(190 90% 65%)" : "hsl(42 95% 62%)",
+                      },
+                      title: file.synced === null ? undefined : c.sync ? "Matched to the speech" : "Not heard in the audio - placed between its neighbours",
+                      children: _leoSrtClock(c.s),
+                    }),
                     J["jsx"]("span", { className: "text-foreground", style: { whiteSpace: "pre-wrap", minWidth: 0 }, children: c.t }),
                   ],
                 },
@@ -82757,19 +83009,50 @@ var kK = Object[_0x332234(0xf4f)],
         file &&
           J["jsxs"]("div", {
             children: [
-              J["jsx"]("div", { className: hint, style: { marginTop: 0, marginBottom: 4 }, children: "First subtitle's time 0:00 lines up with" }),
-              J["jsxs"]("div", { style: { display: "flex", gap: 6 }, children: [option(false, "Comp start"), option(true, "Playhead")] }),
+              J["jsx"]("button", {
+                type: "button",
+                onClick: sync,
+                disabled: !!busy,
+                title: "Exports this comp's audio, listens to it on this PC and moves every subtitle to where it is spoken",
+                className:
+                  "w-full rounded-xl border border-emerald-300/25 bg-[linear-gradient(180deg,hsl(155_70%_48%_/_0.16),hsl(220_18%_14%_/_0.96))] py-2.5 text-[11px] font-mono font-semibold text-foreground",
+                style: { cursor: busy ? "wait" : "pointer" },
+                children: busy === "sync" ? "Listening to the audio..." : file.synced === null ? "Sync to the comp audio" : "Sync again",
+              }),
+              J["jsx"]("div", {
+                className: hint,
+                children:
+                  file.synced === null
+                    ? "Finds the speech in your video/audio and snaps each subtitle exactly onto it. Text is not changed. Uses the offline caption model."
+                    : "Synced: " + file.synced + " of " + file.cues.length + " matched the speech (blue), the rest are placed between them (amber).",
+              }),
             ],
           }),
+        file &&
+          (file.synced === null
+            ? J["jsxs"]("div", {
+                children: [
+                  J["jsx"]("div", { className: hint, style: { marginTop: 0, marginBottom: 4 }, children: "Without sync, the SRT's 0:00 lines up with" }),
+                  J["jsxs"]("div", { style: { display: "flex", gap: 6 }, children: [option(false, "Comp start"), option(true, "Playhead")] }),
+                ],
+              })
+            : J["jsx"]("button", {
+                type: "button",
+                onClick: () => setLoaded({ name: file.name, cues: file.orig, orig: file.orig, synced: null }),
+                disabled: !!busy,
+                className: hint,
+                style: { marginTop: 0, textDecoration: "underline", cursor: "pointer" },
+                children: "Use the SRT's own times instead",
+              })),
         file &&
           J["jsx"]("button", {
             type: "button",
             onClick: push,
-            disabled: busy,
+            disabled: !!busy,
             className:
               "w-full rounded-xl border border-cyan-300/25 bg-[linear-gradient(180deg,hsl(190_90%_55%_/_0.16),hsl(220_18%_14%_/_0.96))] py-2.5 text-[11px] font-mono font-semibold text-foreground",
             style: { cursor: busy ? "wait" : "pointer" },
-            children: busy ? "Adding layers..." : "Push " + file.cues.length + " subtitles to the timeline",
+            children: busy === "push" ? "Adding layers..." : "Push " + file.cues.length + (file.synced === null ? "" : " synced") + " subtitles to the timeline",
           }),
       ],
     });
