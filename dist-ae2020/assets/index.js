@@ -69128,7 +69128,6 @@ var kK = Object[_0x332234(0xf4f)],
           _0xe5ec7c = String(_0x51a3ad || "")[_0x465c16(0x79f)]();
         if (!_0x5af52d && !_0xe5ec7c) return null;
         if (/^leo comp audio/i.test(_0x5af52d)) return null;
-        if (/\.srt$/i.test(_0x5af52d)) return null;
         try {
           const _0x16f10b = await _0x5710e8(
             _0x465c16(0xff3) +
@@ -69467,39 +69466,6 @@ var kK = Object[_0x332234(0xf4f)],
       },
       _0x48f816 = async (_0x1f8fa2, _0x374d5f) => {
         var _0x345410 = _0x509683;
-        if (/\.srt$/i.test(String((_0x1f8fa2 && _0x1f8fa2.name) || ""))) {
-          try {
-            const _leoApi = window.LeoOfflineCaptions;
-            if (!_leoApi || !_leoApi.importSrt) throw new Error("Reload the panel to import SRT files.");
-            const _leoText = await new Promise((resolve, reject) => {
-              const fr = new FileReader();
-              fr.onload = () => resolve(String(fr.result || ""));
-              fr.onerror = () => reject(new Error("Couldn't read this SRT file."));
-              fr.readAsText(_0x1f8fa2, "utf-8");
-            });
-            const _leoSrt = _leoApi.importSrt(_leoText);
-            (_0x170f13(_0x1f8fa2.name),
-              _0x41f1da(null),
-              _0x2e683c(0x0),
-              _0x4298f([]),
-              _0x1f782a([]),
-              _0x3fbcd3([]),
-              _0x5f3869(null),
-              _0x3344d4(0x0),
-              _0xaa1bf4([]),
-              _0x46ea50(_0x3a5831(_0x1f8fa2.name)));
-            _0x1a14a2(_leoSrt);
-            _0x4298f(_0x114f4a(_leoSrt.words, []));
-            _0x43c87d["success"]("SRT imported", {
-              description: _leoSrt.cues + " caption" + (_leoSrt.cues === 1 ? "" : "s") + " - times start at the comp's 0:00.",
-            });
-          } catch (_leoSrtErr) {
-            _0x43c87d["error"]("SRT import failed", {
-              description: _leoSrtErr && _leoSrtErr.message ? _leoSrtErr.message : String(_leoSrtErr),
-            });
-          }
-          return;
-        }
         const _0x4b99d8 = _0x4a16a5(_0x1f8fa2);
         if (_0x4b99d8) {
           _0x43c87d["error"](_0x345410(0x864), { description: _0x4b99d8 });
@@ -71572,24 +71538,6 @@ var kK = Object[_0x332234(0xf4f)],
                     }),
                   ],
                 }),
-              }),
-              _0xf553ed["jsxs"]("label", {
-                title: "Turn an .srt subtitle file into caption layers (no transcription)",
-                className:
-                  "flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-cyan-300/18 bg-[linear-gradient(180deg,hsl(220_18%_15%_/_0.94),hsl(220_18%_13%_/_0.98))] py-2.5 text-[11px] font-mono font-semibold text-foreground",
-                children: [
-                  _0xf553ed["jsx"]("input", {
-                    type: "file",
-                    accept: ".srt",
-                    className: "hidden",
-                    onChange: (e) => {
-                      const f = e.target.files && e.target.files[0];
-                      e.target.value = "";
-                      if (f) _0x48f816(f);
-                    },
-                  }),
-                  "Import SRT file",
-                ],
               }),
               false &&
                 _0xf553ed[_0x509683(0x72a)](_0x509683(0x487), {
@@ -81656,6 +81604,7 @@ var kK = Object[_0x332234(0xf4f)],
   const _0x16a70a = [
       "layers",
       _0xd83adf(0x11d5),
+      "srt",
       "presets",
       "fonts",
       "animations",
@@ -82636,6 +82585,195 @@ var kK = Object[_0x332234(0xf4f)],
       ],
     });
   }
+  // SRT tab: an .srt file pushed into the comp as it is - one text layer per subtitle, at the subtitle's exact times.
+  const _leoIconSrt = _0x356675("LeoCaptions", [
+    ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2", ry: "2", key: "leo-srt-a" }],
+    ["path", { d: "M7 15h4M15 15h2M7 11h2M13 11h4", key: "leo-srt-b" }],
+  ]);
+  function _leoSrtTime(s) {
+    const m = /(\d+):(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?/.exec(s || "");
+    if (!m) return NaN;
+    return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number(m[4]) / Math.pow(10, m[4].length) : 0);
+  }
+  // [{ s, e, t }] in file order; t keeps the subtitle's own line breaks, formatting tags removed.
+  function _leoParseSrt(text) {
+    const src = String(text || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+    const cues = [];
+    src.split(/\n[ \t]*\n/).forEach((block) => {
+      const rows = block.split("\n").filter((r) => r.trim());
+      const at = rows.findIndex((r) => r.indexOf("-->") !== -1);
+      if (at === -1) return;
+      const parts = rows[at].split("-->");
+      const s = _leoSrtTime(parts[0]);
+      let e = _leoSrtTime(parts[1]);
+      const t = rows
+        .slice(at + 1)
+        .map((r) => r.replace(/<[^>]*>/g, "").replace(/\{\\[^}]*\}/g, "").trim())
+        .filter(Boolean)
+        .join("\n");
+      if (!isFinite(s) || !t) return;
+      if (!isFinite(e) || e <= s) e = s + 0.5;
+      cues.push({ s: s, e: e, t: t });
+    });
+    return cues;
+  }
+  function _leoSrtClock(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec - m * 60;
+    return m + ":" + (s < 10 ? "0" : "") + s.toFixed(1);
+  }
+  let _leoSrtLoaded = null; // { name, cues } - kept while the panel is open
+  function _leoSrtPanel() {
+    const J = _0xf553ed;
+    const R = _0x4c7c86;
+    const [file, setFile] = R["useState"](_leoSrtLoaded);
+    const [atPlayhead, setAtPlayhead] = R["useState"](false);
+    const [busy, setBusy] = R["useState"](false);
+    const [over, setOver] = R["useState"](false);
+    const read = (f) => {
+      if (!f) return;
+      if (!/\.srt$/i.test(f.name || "")) {
+        _0x43c87d["error"]("Not an SRT file", { description: "Pick a file that ends in .srt" });
+        return;
+      }
+      const fr = new FileReader();
+      fr.onload = () => {
+        const cues = _leoParseSrt(fr.result);
+        if (!cues.length) {
+          _0x43c87d["error"]("No subtitles found", { description: f.name + " has no readable subtitles." });
+          return;
+        }
+        _leoSrtLoaded = { name: f.name, cues: cues };
+        setFile(_leoSrtLoaded);
+      };
+      fr.onerror = () => _0x43c87d["error"]("Couldn't read " + f.name);
+      fr.readAsText(f, "utf-8");
+    };
+    const push = async () => {
+      if (busy || !file) return;
+      setBusy(true);
+      try {
+        const data = JSON.stringify(file.cues).split(String.fromCharCode(0x2028)).join("\\u2028").split(String.fromCharCode(0x2029)).join("\\u2029");
+        const res = String((await _0xc1c86d("leoImportSrtLayers(" + data + "," + (atPlayhead ? "true" : "false") + ")")) || "");
+        if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load the SRT tab.");
+        if (_0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, ""));
+        _0x43c87d["success"](res, { description: "Ctrl+Z removes them." });
+      } catch (e) {
+        _0x43c87d["error"]("SRT import failed", { description: e && e.message ? e.message : String(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
+    const hint = "mt-1 text-[9px] font-mono leading-relaxed text-muted-foreground/85";
+    const option = (value, label) =>
+      J["jsx"](
+        "button",
+        {
+          type: "button",
+          onClick: () => setAtPlayhead(value),
+          className: "text-[9px] font-mono",
+          style: {
+            flex: 1,
+            padding: "5px 8px",
+            borderRadius: 7,
+            border: "1px solid " + (atPlayhead === value ? "hsl(270 85% 65% / 0.55)" : "hsl(220 15% 40% / 0.35)"),
+            background: atPlayhead === value ? "hsl(270 85% 60% / 0.18)" : "hsl(220 18% 16% / 0.8)",
+            color: atPlayhead === value ? "hsl(270 100% 92%)" : "hsl(220 15% 75%)",
+            cursor: "pointer",
+          },
+          children: label,
+        },
+        label,
+      );
+    const last = file ? file.cues[file.cues.length - 1] : null;
+    return J["jsxs"]("div", {
+      className: "space-y-2",
+      children: [
+        J["jsx"]("div", {
+          className: hint,
+          style: { marginTop: 0 },
+          children:
+            "Each subtitle becomes one text layer at its exact time, text unchanged. To use your own look, select a styled text layer first and it is copied for every subtitle.",
+        }),
+        J["jsxs"]("label", {
+          onDragOver: (e) => {
+            e.preventDefault();
+            setOver(true);
+          },
+          onDragLeave: () => setOver(false),
+          onDrop: (e) => {
+            e.preventDefault();
+            setOver(false);
+            read(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]);
+          },
+          className: "flex w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed py-5",
+          style: {
+            borderColor: over ? "hsl(190 90% 60% / 0.7)" : "hsl(190 90% 60% / 0.25)",
+            background: over ? "hsl(190 90% 55% / 0.08)" : "hsl(220 18% 14% / 0.6)",
+          },
+          children: [
+            J["jsx"]("input", {
+              type: "file",
+              accept: ".srt",
+              className: "hidden",
+              onChange: (e) => {
+                const f = e.target.files && e.target.files[0];
+                e.target.value = "";
+                read(f);
+              },
+            }),
+            J["jsx"]("span", {
+              className: "text-[11px] font-mono font-semibold text-foreground",
+              children: file ? file.name : "Choose or drop an .srt file",
+            }),
+            J["jsx"]("span", {
+              className: hint,
+              style: { marginTop: 0 },
+              children: file
+                ? file.cues.length + " subtitle" + (file.cues.length === 1 ? "" : "s") + " · ends at " + _leoSrtClock(last.e) + " · click to change"
+                : "Subtitles from Premiere, YouTube, CapCut, etc.",
+            }),
+          ],
+        }),
+        file &&
+          J["jsx"]("div", {
+            className: "rounded-lg border border-border/80 bg-secondary/55",
+            style: { maxHeight: 220, overflowY: "auto", padding: "4px 0" },
+            children: file.cues.map((c, i) =>
+              J["jsxs"](
+                "div",
+                {
+                  className: "font-mono",
+                  style: { display: "flex", gap: 8, padding: "3px 9px", fontSize: 10, lineHeight: 1.4 },
+                  children: [
+                    J["jsx"]("span", { className: "text-muted-foreground", style: { flexShrink: 0, width: 44 }, children: _leoSrtClock(c.s) }),
+                    J["jsx"]("span", { className: "text-foreground", style: { whiteSpace: "pre-wrap", minWidth: 0 }, children: c.t }),
+                  ],
+                },
+                i,
+              ),
+            ),
+          }),
+        file &&
+          J["jsxs"]("div", {
+            children: [
+              J["jsx"]("div", { className: hint, style: { marginTop: 0, marginBottom: 4 }, children: "First subtitle's time 0:00 lines up with" }),
+              J["jsxs"]("div", { style: { display: "flex", gap: 6 }, children: [option(false, "Comp start"), option(true, "Playhead")] }),
+            ],
+          }),
+        file &&
+          J["jsx"]("button", {
+            type: "button",
+            onClick: push,
+            disabled: busy,
+            className:
+              "w-full rounded-xl border border-cyan-300/25 bg-[linear-gradient(180deg,hsl(190_90%_55%_/_0.16),hsl(220_18%_14%_/_0.96))] py-2.5 text-[11px] font-mono font-semibold text-foreground",
+            style: { cursor: busy ? "wait" : "pointer" },
+            children: busy ? "Adding layers..." : "Push " + file.cues.length + " subtitles to the timeline",
+          }),
+      ],
+    });
+  }
   // Animations tab: .ffx presets bundled in <extension>/animations/<Section>/ (drop more files in and Reload).
   const _leoIconAnimations = _0x356675("LeoSparkles", [
     ["path", { d: "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z", key: "leo-sp-a" }],
@@ -83029,6 +83167,10 @@ var kK = Object[_0x332234(0xf4f)],
           _0xa83fda[_0x36c588(0xe62)] === _0x16a70a["length"]
         )
           return _0xa83fda;
+        if (Array.isArray(_0xa83fda)) {
+          const _leoKept = _0xa83fda.filter((t, i) => _0x16a70a.indexOf(t) !== -1 && _0xa83fda.indexOf(t) === i);
+          if (_leoKept.length) return _leoKept.concat(_0x16a70a.filter((t) => _leoKept.indexOf(t) === -1));
+        }
       }
     } catch (_0xbceb6f) {}
     return _0x16a70a;
@@ -84086,6 +84228,10 @@ var kK = Object[_0x332234(0xf4f)],
             label: "Presets",
             icon: _0xf553ed["jsx"](_leoIconPresets, { size: 0xf }),
           },
+          srt: {
+            label: "SRT",
+            icon: _0xf553ed["jsx"](_leoIconSrt, { size: 0xf }),
+          },
           fonts: {
             label: "Font Presets",
             icon: _0xf553ed["jsx"](_leoIconFonts, { size: 0xf }),
@@ -84968,6 +85114,12 @@ var kK = Object[_0x332234(0xf4f)],
                         title: "Text Presets",
                         icon: _0xf553ed["jsx"](_leoIconPresets, { size: 0xe }),
                         children: _0xf553ed["jsx"](_leoPresetsPanel, {}),
+                      }),
+                    _0x3b10e3 === "srt" &&
+                      _0xf553ed["jsx"](_0x4dc2f3, {
+                        title: "SRT Import",
+                        icon: _0xf553ed["jsx"](_leoIconSrt, { size: 0xe }),
+                        children: _0xf553ed["jsx"](_leoSrtPanel, {}),
                       }),
                     _0x3b10e3 === "fonts" &&
                       _0xf553ed["jsx"](_0x4dc2f3, {

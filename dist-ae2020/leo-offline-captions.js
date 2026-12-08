@@ -9,7 +9,6 @@
  *   segmentLines(words, style?)  -> caption lines [{ text, start, end, lastWordStart }] (smart grouping)
  *   install()                   -> downloads the engine (once) and the selected model
  *   transcribe(file, onProgress)-> Promise<{ text, words: [{ text, start, end }] }>  (same shape the ElevenLabs path returned)
- *   importSrt(text)             -> { text, words, cues }  SRT cues as words; segmentLines keeps each cue as one caption
  *   openFolder()
  *
  * Files live in %APPDATA%\LEO\offline-captions\ (engine\Release\whisper-cli.exe, models\ggml-*.bin).
@@ -710,20 +709,6 @@
         };
       });
     var lines = [];
-    // An imported SRT keeps its own cues, whatever the caption style.
-    if (srtGroups && srtGroups.key === wordsKey(words, "srt")) {
-      srtGroups.groups.forEach(function (g) {
-        var ws = words.slice(g[0], g[1] + 1);
-        if (!ws.length) return;
-        lines.push({
-          text: ws.map(function (x) { return x.text; }).join(" "),
-          start: ws[0].start,
-          end: ws[ws.length - 1].end,
-          lastWordStart: ws.length > 1 ? ws[ws.length - 1].start : ws[ws.length - 1].end,
-        });
-      });
-      if (lines.length) return lines;
-    }
     if (!style.single && plannedGroups && plannedGroups.style === style.id && plannedGroups.key === wordsKey(words, style.id)) {
       plannedGroups.groups.forEach(function (g) {
         var ws = words.slice(g[0], g[1] + 1);
@@ -783,63 +768,6 @@
     chunkWords: 180,
   };
   var plannedGroups = null; // { key, style, groups: [[first, last], ...] } used by segmentLines
-  var srtGroups = null; // { key, groups } - one group per cue of the last imported SRT
-
-  // ---------- SRT import ----------
-  function parseSrtTime(s) {
-    var m = /(\d+):(\d{1,2}):(\d{1,2})(?:[,.](\d{1,3}))?/.exec(s || "");
-    if (!m) return NaN;
-    var frac = m[4] ? Number(m[4]) / Math.pow(10, m[4].length) : 0;
-    return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + frac;
-  }
-
-  // Each cue becomes one caption; its words share the cue's time by length, so word animations still work.
-  function importSrt(text) {
-    var src = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-    var cues = [];
-    src.split(/\n[ \t]*\n/).forEach(function (block) {
-      var rows = block.split("\n").filter(function (r) { return r.trim(); });
-      for (var i = 0; i < rows.length; i++) {
-        if (rows[i].indexOf("-->") === -1) continue;
-        var parts = rows[i].split("-->");
-        var start = parseSrtTime(parts[0]);
-        var end = parseSrtTime(parts[1]);
-        var body = rows.slice(i + 1).join(" ")
-          .replace(/<[^>]*>/g, "")
-          .replace(/\{\\[^}]*\}/g, "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!isFinite(start) || !body) return;
-        if (!isFinite(end) || end <= start) end = start + 0.5;
-        cues.push({ start: start, end: end, text: body });
-        return;
-      }
-    });
-    if (!cues.length) throw new Error("No captions found in this SRT file.");
-    cues.sort(function (a, b) { return a.start - b.start; });
-    var words = [];
-    var groups = [];
-    cues.forEach(function (c) {
-      var toks = c.text.split(" ").filter(Boolean);
-      var total = 0;
-      toks.forEach(function (t) { total += t.length + 1; });
-      var t0 = c.start;
-      var first = words.length;
-      toks.forEach(function (tok) {
-        var d = (c.end - c.start) * ((tok.length + 1) / total);
-        words.push({ text: tok, start: t0, end: t0 + d });
-        t0 += d;
-      });
-      words[words.length - 1].end = c.end;
-      groups.push([first, words.length - 1]);
-    });
-    srtGroups = { key: wordsKey(words, "srt"), groups: groups };
-    return {
-      text: cues.map(function (c) { return c.text; }).join(" "),
-      words: words,
-      cues: cues.length,
-    };
-  }
 
   function aiPaths() {
     var n = node();
@@ -1135,7 +1063,6 @@
     segmentLines: segmentLines,
     install: install,
     transcribe: transcribe,
-    importSrt: importSrt,
     openFolder: openFolder,
     // exposed for testing
     _wordsFromWhisperJson: wordsFromWhisperJson,

@@ -7088,6 +7088,82 @@ function leoOpenFontPresetsFolder(extensionRoot) {
 }
 
 
+// ---- SRT tab: one text layer per subtitle, at its exact times ----
+// cues = [{ s, e, t }] (seconds, text with "\n" line breaks). atPlayhead shifts them so 0:00 = the playhead.
+// A selected text layer is copied as the style for every subtitle; otherwise plain centered white text.
+function leoImportSrtLayers(cues, atPlayhead) {
+    var comp = _aeActiveComp();
+    if (!comp) return "Error: Open a composition first.";
+    if (!cues || !cues.length) return "Error: The SRT file has no subtitles.";
+    var offset = (atPlayhead === true || atPlayhead === "true") ? comp.time : 0;
+    var template = null;
+    var textSel = _leoSelectedTextLayers(comp);
+    if (textSel.length) template = textSel[0];
+    var made = 0;
+    var past = 0;
+    var prev = null;
+    var created = [];
+    app.beginUndoGroup("LEO Import SRT");
+    try {
+        for (var i = 0; i < cues.length; i++) {
+            var c = cues[i];
+            var inT = Math.max(0, Number(c.s) + offset);
+            var outT = Math.min(comp.duration, Number(c.e) + offset);
+            if (inT >= comp.duration || outT <= inT) { past++; continue; }
+            var text = String(c.t).replace(/\r\n?|\n/g, "\r");
+            var layer;
+            if (template) {
+                layer = template.duplicate();
+                var st = layer.property("ADBE Text Properties").property("ADBE Text Document");
+                while (st.numKeys > 0) st.removeKey(1);
+                if (st.expression) st.expression = "";
+                var doc = st.value;
+                doc.text = text;
+                st.setValue(doc);
+                // Move the copy so its in point sits on the subtitle; its own animation keeps its timing.
+                layer.startTime += inT - layer.inPoint;
+                layer.outPoint = outT;
+                if (layer.locked) layer.locked = false;
+                layer.enabled = true;
+            } else {
+                layer = comp.layers.addText(text);
+                var src = layer.property("ADBE Text Properties").property("ADBE Text Document");
+                var d = src.value;
+                var size = Math.max(12, Math.round(Math.min(comp.width, comp.height) * 0.05));
+                d.fontSize = size;
+                d.applyFill = true;
+                d.fillColor = [1, 1, 1];
+                d.applyStroke = true;
+                d.strokeColor = [0, 0, 0];
+                d.strokeWidth = Math.max(1, Math.round(size * 0.08));
+                d.strokeOverFill = false;
+                d.justification = ParagraphJustification.CENTER_JUSTIFY;
+                src.setValue(d);
+                layer.property("ADBE Transform Group").property("ADBE Position").setValue([comp.width / 2, comp.height * 0.85]);
+                layer.inPoint = inT;
+                layer.outPoint = outT;
+            }
+            layer.comment = "LEO SRT";
+            if (prev) layer.moveAfter(prev);
+            prev = layer;
+            created.push(layer);
+            made++;
+        }
+    } catch (e) {
+        return "Error: " + e.toString() + (made ? " (after " + made + " layers)" : "");
+    } finally {
+        try {
+            _deselectAll(comp);
+            for (var k = 0; k < created.length; k++) created[k].selected = true;
+        } catch (eSel) {}
+        app.endUndoGroup();
+    }
+    if (!made) return "Error: Every subtitle starts after the end of this comp.";
+    return "Added " + made + " subtitle layer" + (made === 1 ? "" : "s") + (template ? " styled like \"" + template.name + "\"" : "")
+        + (past ? " - " + past + " past the end of the comp skipped" : "") + ".";
+}
+
+
 // ---- Animations tab: .ffx library in <extension>/animations/<Section>/ (each folder is a section) ----
 // Captured while host.jsx loads: during evalScript calls $.fileName no longer points at this file.
 var LEO_HOST_FOLDER = (function () {
