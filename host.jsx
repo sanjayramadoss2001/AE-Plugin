@@ -6008,29 +6008,59 @@ function _leoCompHasAudio(comp) {
     return false;
 }
 
-// Point an output module at an audio-only WAV. Returns true when the format is confirmed as WAV.
+// Point an output module at an uncompressed audio-only file. Format names differ between AE versions,
+// so try the names this AE offers, then known names, then output module templates - WAV first, then
+// AIFF (the panel converts AIFF to WAV). Returns "wav", "aif" or "" (formats seen go in _leoAudioFormatsSeen).
+var _leoAudioFormatsSeen = "";
 function _leoSetWavOutput(om, sampleRate, stereo) {
-    try { om.setSettings({ "Format": "WAV" }); } catch (eFormat) {}
-    try { om.setSettings({ "Output Audio": "On" }); } catch (eAudio) {}
-    try { om.setSettings({ "Audio Sample Rate": sampleRate || 16000 }); } catch (eRate) {}
-    try { om.setSettings({ "Audio Channels": stereo ? "Stereo" : "Mono" }); } catch (eCh) {}
-    try { om.setSettings({ "Audio Bit Depth": "16 Bit" }); } catch (eBits) {}
-
-    var format = "";
-    try { format = String(om.getSettings(GetSettingsFormat.STRING)["Format"] || ""); } catch (eRead) {}
-    if (/wav/i.test(format)) return true;
-
-    // Fallback: an output module template with WAV in its name.
+    function current() {
+        try { return String(om.getSettings(GetSettingsFormat.STRING)["Format"] || ""); } catch (eRead) { return ""; }
+    }
+    function audioOn() {
+        try { om.setSettings({ "Output Audio": "On" }); } catch (eAudio) {}
+        try { om.setSettings({ "Audio Sample Rate": sampleRate || 16000 }); } catch (eRate) {}
+        try { om.setSettings({ "Audio Channels": stereo ? "Stereo" : "Mono" }); } catch (eCh) {}
+        try { om.setSettings({ "Audio Bit Depth": "16 Bit" }); } catch (eBits) {}
+    }
+    var readable = current() !== "";
+    var offered = [];
     try {
-        var templates = om.templates;
-        for (var i = 0; i < templates.length; i++) {
-            if (/wav/i.test(templates[i])) {
-                om.applyTemplate(templates[i]);
-                return true;
+        var list = om.getSettings(GetSettingsFormat.STRING_SETTABLE)["Format"];
+        for (var f = 0; list && f < list.length; f++) offered.push(String(list[f]));
+    } catch (eList) {}
+    var templates = [];
+    try { templates = om.templates || []; } catch (eTpls) {}
+    _leoAudioFormatsSeen = offered.length ? offered.join(", ") : "templates: " + templates.join(", ");
+
+    var kinds = [
+        { kind: "wav", re: /wav/i, names: ["WAV", "Wave", "Waveform Audio", "Windows Waveform"] },
+        { kind: "aif", re: /aif/i, names: ["AIFF", "AIF", "Audio Interchange File Format"] }
+    ];
+    for (var k = 0; k < kinds.length; k++) {
+        var kd = kinds[k];
+        var names = [];
+        for (var o = 0; o < offered.length; o++) if (kd.re.test(offered[o])) names.push(offered[o]);
+        for (var n = 0; n < kd.names.length; n++) names.push(kd.names[n]);
+        for (var i = 0; i < names.length; i++) {
+            var setOk = true;
+            try { om.setSettings({ "Format": names[i] }); } catch (eFormat) { setOk = false; }
+            if (readable ? kd.re.test(current()) : setOk) {
+                audioOn();
+                return kd.kind;
             }
         }
-    } catch (eTpl) {}
-    return false;
+        for (var t = 0; t < templates.length; t++) {
+            if (!kd.re.test(templates[t])) continue;
+            try {
+                om.applyTemplate(templates[t]);
+                if (!readable || kd.re.test(current())) {
+                    audioOn();
+                    return kd.kind;
+                }
+            } catch (eTpl) {}
+        }
+    }
+    return "";
 }
 
 // Renders the active comp's audio (comp time 0 -> end) to %TEMP%\<prefix> - <comp> <time>.wav.
@@ -6099,9 +6129,13 @@ function leoRenderCompAudio(sampleRate, stereo, useSelection, filePrefix) {
         item.timeSpanStart = 0;
         item.timeSpanDuration = comp.duration;
         var om = item.outputModule(1);
-        if (!_leoSetWavOutput(om, sampleRate, stereo)) {
-            error = "Error: Could not set a WAV audio output in the Render Queue.";
+        var kind = _leoSetWavOutput(om, sampleRate, stereo);
+        if (!kind) {
+            error = "Error: Could not set a WAV or AIFF audio output in the Render Queue. Formats this After Effects offers: "
+                + (_leoAudioFormatsSeen || "none listed");
         } else {
+            if (kind !== "wav") outFile = new File(outFile.fsName.replace(/\.wav$/i, "") + "." + kind);
+            try { if (outFile.exists) outFile.remove(); } catch (eOld2) {}
             om.file = outFile;
             rq.render();
         }
@@ -6119,10 +6153,14 @@ function leoRenderCompAudio(sampleRate, stereo, useSelection, filePrefix) {
     }
     if (error) return error;
 
-    // AE may adjust the extension; accept whatever WAV it wrote next to our path.
+    // AE may adjust the extension; accept whatever audio file it wrote next to our path.
     if (!outFile.exists) {
-        var alt = new File(outFile.fsName.replace(/\.wav$/i, "") + ".wav");
-        if (alt.exists) outFile = alt;
+        var base = outFile.fsName.replace(/\.(wav|aif|aiff)$/i, "");
+        var exts = [".wav", ".aif", ".aiff"];
+        for (var x = 0; x < exts.length; x++) {
+            var alt = new File(base + exts[x]);
+            if (alt.exists) { outFile = alt; break; }
+        }
     }
     if (!outFile.exists) return "Error: After Effects did not write the audio file.";
 

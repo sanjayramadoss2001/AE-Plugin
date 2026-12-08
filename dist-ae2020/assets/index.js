@@ -81882,6 +81882,83 @@ var kK = Object[_0x332234(0xf4f)],
     };
   }
   // One click: render the active comp's audio in AE -> transcribe offline -> apply captions.
+  // AE versions without a WAV output render AIFF; whisper and the enhancer need WAV, so convert it in place.
+  function _leoAudioToWav(info) {
+    if (!info || !/\.aiff?$/i.test(String(info.path || ""))) return info;
+    const req = window.require || (window.cep_node && window.cep_node.require);
+    const fs = req("fs");
+    const buf = fs.readFileSync(info.path);
+    const bad = () => new Error("The exported AIFF audio could not be read.");
+    if (buf.toString("ascii", 0, 4) !== "FORM") throw bad();
+    const aifc = buf.toString("ascii", 8, 12) === "AIFC";
+    let ch = 0;
+    let bits = 0;
+    let rate = 0;
+    let little = false;
+    let data = null;
+    let p = 12;
+    while (p + 8 <= buf.length) {
+      const id = buf.toString("ascii", p, p + 4);
+      const size = buf.readUInt32BE(p + 4);
+      const body = p + 8;
+      if (id === "COMM") {
+        ch = buf.readUInt16BE(body);
+        bits = buf.readUInt16BE(body + 6);
+        const exp = buf.readUInt16BE(body + 8) & 0x7fff;
+        rate = Math.round(buf.readUInt32BE(body + 10) * Math.pow(2, exp - 16383 - 31));
+        if (aifc) {
+          const kind = buf.toString("ascii", body + 18, body + 22);
+          if (kind === "sowt") little = true;
+          else if (kind !== "NONE" && kind !== "twos") throw new Error("The exported AIFF audio is compressed (" + kind + ").");
+        }
+      } else if (id === "SSND") {
+        data = buf.subarray(body + 8 + buf.readUInt32BE(body), Math.min(buf.length, body + size));
+      }
+      p = body + size + (size % 2);
+    }
+    if (!ch || !bits || !rate || !data) throw bad();
+    const bps = Math.ceil(bits / 8);
+    const len = Math.floor(data.length / (bps * ch)) * bps * ch;
+    const out = req("buffer").Buffer.alloc(44 + len); // Buffer is not a global in every CEP panel context
+    out.write("RIFF", 0, "ascii");
+    out.writeUInt32LE(36 + len, 4);
+    out.write("WAVE", 8, "ascii");
+    out.write("fmt ", 12, "ascii");
+    out.writeUInt32LE(16, 16);
+    out.writeUInt16LE(1, 20);
+    out.writeUInt16LE(ch, 22);
+    out.writeUInt32LE(rate, 24);
+    out.writeUInt32LE(rate * ch * bps, 28);
+    out.writeUInt16LE(ch * bps, 32);
+    out.writeUInt16LE(bps * 8, 34);
+    out.write("data", 36, "ascii");
+    out.writeUInt32LE(len, 40);
+    const pcm = out.subarray(44);
+    if (bps === 1) {
+      for (let i = 0; i < len; i++) pcm[i] = (data[i] + 128) & 255; // AIFF 8-bit is signed, WAV unsigned
+    } else {
+      data.copy(pcm, 0, 0, len);
+      if (!little) {
+        if (bps === 2) pcm.swap16();
+        else if (bps === 4) pcm.swap32();
+        else {
+          for (let i = 0; i < len; i += bps) {
+            for (let a = i, b = i + bps - 1; a < b; a++, b--) {
+              const t = pcm[a];
+              pcm[a] = pcm[b];
+              pcm[b] = t;
+            }
+          }
+        }
+      }
+    }
+    const wavPath = info.path.replace(/\.aiff?$/i, ".wav");
+    fs.writeFileSync(wavPath, out);
+    try {
+      fs.unlinkSync(info.path);
+    } catch (e) {}
+    return Object.assign({}, info, { path: wavPath, name: String(info.name || "").replace(/\.aiff?$/i, ".wav") });
+  }
   async function _leoGenerateFromComp(offline, upload) {
     const api = window.LeoOfflineCaptions;
     if (!api || !api.getStatus().ready) {
@@ -81913,7 +81990,7 @@ var kK = Object[_0x332234(0xf4f)],
     }
     let file;
     try {
-      const info = JSON.parse(res);
+      const info = _leoAudioToWav(JSON.parse(res));
       const req = window.require || (window.cep_node && window.cep_node.require);
       const fs = req("fs");
       const bytes = fs.readFileSync(info.path);
@@ -82826,7 +82903,7 @@ var kK = Object[_0x332234(0xf4f)],
       const res = String((await _0xc1c86d("leoRenderCompAudio()")) || "");
       if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load SRT sync.");
       if (!res || _0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, "") || "Could not export the comp audio.");
-      const info = JSON.parse(res);
+      const info = _leoAudioToWav(JSON.parse(res));
       const req = window.require || (window.cep_node && window.cep_node.require);
       const fs = req("fs");
       const bytes = fs.readFileSync(info.path);
@@ -83271,7 +83348,7 @@ var kK = Object[_0x332234(0xf4f)],
           : res.replace(/^error[:\s]*/i, "") || "No response from After Effects.",
       );
     }
-    const info = JSON.parse(res);
+    const info = _leoAudioToWav(JSON.parse(res));
     const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
     const safeComp = String(info.compName || "Comp").replace(/[\\/:*?"<>|]+/g, "_");
     const outDir = info.projectDir
