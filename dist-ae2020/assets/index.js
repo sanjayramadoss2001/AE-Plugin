@@ -82421,8 +82421,7 @@ var kK = Object[_0x332234(0xf4f)],
       ],
     });
   }
-  // Font Presets tab: gradient fill + colored outline (no glow/shadow) on the selected text layer, or only on
-  // words highlighted in the panel's copy of the layer text (AE doesn't let scripts read the Type tool selection).
+  // Font Presets tab: .ffx text looks bundled in <extension>/font-presets/<Style>/ (drop more in and Reload).
   const _leoIconFonts = _0x356675("LeoPalette", [
     ["path", { d: "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z", key: "leo-pa-a" }],
     ["circle", { cx: "13.5", cy: "6.5", r: ".5", fill: "currentColor", key: "leo-pa-b" }],
@@ -82430,200 +82429,158 @@ var kK = Object[_0x332234(0xf4f)],
     ["circle", { cx: "6.5", cy: "12.5", r: ".5", fill: "currentColor", key: "leo-pa-d" }],
     ["circle", { cx: "8.5", cy: "7.5", r: ".5", fill: "currentColor", key: "leo-pa-e" }],
   ]);
-  const _leoFontStyles = [
-    { name: "Toxic Lime", top: "#F2FF5C", bottom: "#3BD62C", stroke: "#0B5E14" },
-    { name: "Fire", top: "#FFB347", bottom: "#F2291B", stroke: "#7A0A05" },
-    { name: "Aura", top: "#FFFFFF", bottom: "#36E2FF", stroke: "#0A6FD1" },
-    { name: "Gold", top: "#FFF9C4", bottom: "#FFD60A", stroke: "#A86B00" },
-    { name: "Neon Green", top: "#7CFF6B", bottom: "#19D42E", stroke: "#075C12" },
-    { name: "Clean White", top: "#FFFFFF", bottom: "#DADDE2", stroke: "#111418" },
-    { name: "Ice", top: "#FFFFFF", bottom: "#E3F8FF", stroke: "#12B8F0" },
-    { name: "Sunset", top: "#FFE45C", bottom: "#FF8A00", stroke: "#B23A00" },
-    { name: "Bubblegum", top: "#FFD1F5", bottom: "#FF4FD8", stroke: "#9C0F8A" },
-    { name: "Electric Blue", top: "#A6F4FF", bottom: "#1FA8FF", stroke: "#0B3F99" },
-    { name: "Royal Purple", top: "#E5C8FF", bottom: "#9B45FF", stroke: "#43107E" },
-    { name: "Blood Red", top: "#FF6B6B", bottom: "#B30000", stroke: "#3D0000" },
-  ];
-  // Highlighted words get one solid color (AE can't gradient part of a text layer): the gradient's middle.
-  function _leoMixHex(a, b) {
-    const part = (hex, i) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
-    let out = "#";
-    for (let i = 0; i < 3; i++) out += ("0" + Math.round((part(a, i) + part(b, i)) / 2).toString(16)).slice(-2);
-    return out.toUpperCase();
+  // Swatch for the color named after the last " - " in a preset's file name ("Neon Glow - Cyan").
+  const _leoFontSwatches = {
+    "coral red": "#FF5A5F",
+    cyan: "#22D3EE",
+    gold: "#FFC83D",
+    lime: "#A3E635",
+    orange: "#FF8A1F",
+    pink: "#FF4FD8",
+    violet: "#9B5CFF",
+  };
+  function _leoFontPresetColor(n) {
+    const i = n.lastIndexOf(" - ");
+    const name = i === -1 ? n : n.slice(i + 3);
+    return { label: name, hex: _leoFontSwatches[name.trim().toLowerCase()] || "#E5E7EB" };
   }
+  let _leoFontCache = null; // loaded once per panel session (Reload re-reads the folder)
   function _leoFontPresetsPanel() {
     const J = _0xf553ed;
     const R = _0x4c7c86;
-    const [info, setInfo] = R["useState"](null);
-    const [range, setRange] = R["useState"](null);
+    const root = JSON.stringify(_leoExtensionRoot());
+    const [list, setList] = R["useState"](_leoFontCache);
+    const [error, setError] = R["useState"]("");
     const [busy, setBusy] = R["useState"](false);
-    const infoRef = R["useRef"](null);
-    const boxRef = R["useRef"](null);
-    const refresh = async () => {
+    const [last, setLast] = R["useState"]("");
+    const load = async (force) => {
+      if (_leoFontCache && !force) return;
+      setError("");
       try {
-        const res = String((await _0xc1c86d("leoFontTargetInfo()")) || "");
-        if (res.charAt(0) !== "{") {
-          if (/^EvalScript error/i.test(res)) setInfo({ count: 0, needsRestart: true });
-          return;
-        }
-        const next = JSON.parse(res);
-        const cur = infoRef.current;
-        // A highlight only means something for the same layer and the same words.
-        if (!cur || cur.layer !== next.layer || cur.text !== next.text || next.count !== 1) setRange(null);
-        infoRef.current = next;
-        setInfo(next);
-      } catch (e) {}
-    };
-    R["useEffect"](() => {
-      refresh();
-    }, []);
-    // AE line breaks are single characters, so indexes still match the layer's characters.
-    const shownText = info && info.text ? String(info.text).replace(/[\r\u0003]/g, "\n") : "";
-    const readSelection = (e) => {
-      const el = e.target;
-      setRange(el.selectionEnd > el.selectionStart ? { start: el.selectionStart, end: el.selectionEnd } : null);
-    };
-    const wholeLayer = () => {
-      setRange(null);
-      try {
-        if (boxRef.current) boxRef.current.setSelectionRange(0, 0);
-      } catch (e) {}
-    };
-    const useRange = !!(range && info && info.count === 1);
-    const run = async (label, script) => {
-      if (busy) return;
-      setBusy(true);
-      try {
-        const res = String((await _0xc1c86d(script)) || "");
+        const res = String((await _0xc1c86d("leoListFontPresets(" + root + ")")) || "");
         if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load the Font Presets tab.");
         if (_0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, ""));
-        _0x43c87d["success"](res);
+        _leoFontCache = JSON.parse(res || "[]");
+        setList(_leoFontCache);
+        if (force) _0x43c87d["success"]("Loaded " + _leoFontCache.length + " font presets");
       } catch (e) {
-        _0x43c87d["error"](label, { description: e && e.message ? e.message : String(e) });
-      } finally {
-        setBusy(false);
-        refresh();
+        setError(e && e.message ? e.message : String(e));
+        setList([]);
       }
     };
-    const apply = (st) => {
-      const payload = { name: st.name, top: st.top, bottom: st.bottom, fill: _leoMixHex(st.top, st.bottom), stroke: st.stroke };
-      run(
-        st.name,
-        "leoApplyFontStyle(" + JSON.stringify(payload) + "," + (useRange ? range.start : -1) + "," + (useRange ? range.end : -1) + ")",
+    R["useEffect"](() => {
+      load(false);
+    }, []);
+    const all = list || [];
+    const groups = [];
+    all.forEach((p) => {
+      if (groups.indexOf(p.g) === -1) groups.push(p.g);
+    });
+    const apply = async (p) => {
+      if (busy) return;
+      setBusy(true);
+      setLast(p.p);
+      try {
+        const res = String((await _0xc1c86d("leoApplyFontPreset(" + JSON.stringify(p.p) + ")")) || "");
+        if (/^EvalScript error/i.test(res)) throw new Error("Restart After Effects to load the Font Presets tab.");
+        if (_0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, ""));
+        _0x43c87d["success"](res, { description: "Ctrl+Z removes it." });
+      } catch (e) {
+        _0x43c87d["error"](p.n, { description: e && e.message ? e.message : String(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
+    const openFolder = async () => {
+      try {
+        const res = String((await _0xc1c86d("leoOpenFontPresetsFolder(" + root + ")")) || "");
+        if (_0x2113ce(res)) throw new Error(res.replace(/^error[:\s]*/i, ""));
+      } catch (e) {
+        _0x43c87d["error"]("Could not open the folder", { description: e && e.message ? e.message : String(e) });
+      }
+    };
+    const hint = "mt-1 text-[9px] font-mono leading-relaxed text-muted-foreground/85";
+    const card = (p) => {
+      const c = _leoFontPresetColor(p.n);
+      return J["jsxs"](
+        "button",
+        {
+          type: "button",
+          onClick: () => apply(p),
+          disabled: busy,
+          title: "Apply " + p.n + " to the selected text layers",
+          className:
+            last === p.p
+              ? "relative overflow-hidden rounded-xl border border-cyan-300/20 bg-[linear-gradient(180deg,hsl(190_90%_55%_/_0.11),hsl(var(--card)/0.98),hsl(var(--secondary)/0.3))] p-2 shadow-[0_10px_22px_hsl(190_80%_50%_/_0.08)]"
+              : "relative overflow-hidden rounded-xl border border-cyan-300/18 bg-[linear-gradient(180deg,hsl(220_18%_15%_/_0.94),hsl(220_18%_13%_/_0.98))] p-2.5 shadow-[inset_0_1px_0_hsl(255_255_255_/_0.03),0_14px_26px_hsl(220_35%_5%_/_0.18)]",
+          style: { textAlign: "left", cursor: busy ? "wait" : "pointer", display: "flex", alignItems: "center", gap: 8 },
+          children: [
+            J["jsx"]("span", {
+              style: { width: 12, height: 12, borderRadius: 999, flexShrink: 0, background: c.hex, boxShadow: "0 0 8px " + c.hex + "88" },
+            }),
+            J["jsx"]("span", {
+              className: "text-[11px] font-mono font-semibold text-foreground",
+              style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+              children: c.label,
+            }),
+          ],
+        },
+        p.p,
       );
     };
-    const isApplied = (st) => {
-      if (!info || !info.count) return false;
-      if (useRange) return (info.ranges || []).some((r) => r.name === st.name && r.start === range.start && r.end === range.end);
-      return info.whole === st.name;
-    };
-    const picked = useRange ? shownText.slice(range.start, range.end).replace(/\s+/g, " ").trim() : "";
-    const sample = (picked || shownText.split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || "AURA").slice(0, 16);
-    const hint = "mt-1 text-[9px] font-mono leading-relaxed text-muted-foreground/85";
-    let target;
-    if (!info) target = "Reading the selected layer...";
-    else if (info.needsRestart) target = "Restart After Effects to load the Font Presets tab.";
-    else if (!info.count) target = "Select a text layer in After Effects.";
-    else if (info.count > 1) target = info.count + " text layers selected: styles go on the whole layers.";
-    else if (useRange) target = "Only: \u201C" + picked + "\u201D";
-    else target = "Whole layer: " + info.layer;
     return J["jsxs"]("div", {
       className: "space-y-2",
-      onMouseEnter: () => refresh(),
       children: [
         J["jsx"]("div", {
           className: hint,
           style: { marginTop: 0 },
-          children:
-            "Select a text layer, then click a style for the whole layer. To style only some words, highlight them in the box below first. Click a style again to remove it.",
+          children: "Select one or more text layers, then click a style. Ctrl+Z removes it.",
         }),
-        info &&
-          info.count === 1 &&
-          J["jsx"]("textarea", {
-            ref: boxRef,
-            readOnly: true,
-            value: shownText,
-            rows: Math.min(4, Math.max(2, shownText.split("\n").length)),
-            onMouseUp: readSelection,
-            onKeyUp: readSelection,
-            onSelect: readSelection,
-            spellCheck: false,
-            className: "w-full rounded-lg border border-border/80 bg-secondary/55 font-mono text-foreground",
-            style: { resize: "none", padding: "7px 9px", fontSize: 12, lineHeight: 1.45, cursor: "text", outline: "none" },
-            title: "Highlight words here to style only those",
-          }),
-        J["jsxs"]("div", {
-          className: hint,
-          style: { marginTop: 0, display: "flex", alignItems: "center", gap: 8, color: useRange ? "hsl(190 90% 70%)" : undefined },
-          children: [
-            J["jsx"]("span", { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: target }),
-            useRange &&
-              J["jsx"]("button", {
-                type: "button",
-                onClick: wholeLayer,
-                style: { textDecoration: "underline", cursor: "pointer", flexShrink: 0 },
-                children: "Use whole layer",
-              }),
-          ],
-        }),
+        list === null && J["jsx"]("div", { className: hint, children: "Loading font presets..." }),
+        error && J["jsx"]("div", { className: hint, style: { color: "hsl(0 80% 70%)" }, children: error }),
+        list !== null && !all.length && !error && J["jsx"]("div", { className: hint, children: "No font presets yet." }),
         J["jsx"]("div", {
-          className: "grid grid-cols-2 gap-2",
-          children: _leoFontStyles.map((st) => {
-            const on = isApplied(st);
-            return J["jsxs"](
-              "button",
+          style: { maxHeight: 420, overflowY: "auto", paddingRight: 2 },
+          children: groups.map((g) =>
+            J["jsxs"](
+              "div",
               {
-                type: "button",
-                onClick: () => apply(st),
-                disabled: busy,
-                title: on ? "Applied. Click to remove it." : useRange ? "Apply to the highlighted words" : "Apply to the whole layer",
-                className: on
-                  ? "relative overflow-hidden rounded-xl border border-cyan-300/20 bg-[linear-gradient(180deg,hsl(190_90%_55%_/_0.11),hsl(var(--card)/0.98),hsl(var(--secondary)/0.3))] p-2 shadow-[0_10px_22px_hsl(190_80%_50%_/_0.08)]"
-                  : "relative overflow-hidden rounded-xl border border-cyan-300/18 bg-[linear-gradient(180deg,hsl(220_18%_15%_/_0.94),hsl(220_18%_13%_/_0.98))] p-2.5 shadow-[inset_0_1px_0_hsl(255_255_255_/_0.03),0_14px_26px_hsl(220_35%_5%_/_0.18)]",
-                style: { textAlign: "left", cursor: busy ? "wait" : "pointer" },
+                style: { marginBottom: 10 },
                 children: [
-                  J["jsx"]("span", {
-                    style: {
-                      display: "inline-block",
-                      maxWidth: "100%",
-                      overflow: "hidden",
-                      whiteSpace: "nowrap",
-                      padding: "1px 4px 1px 1px",
-                      fontFamily: '"Montserrat", "Poppins", "Arial Black", Impact, sans-serif',
-                      fontWeight: 900,
-                      fontStyle: "italic",
-                      fontSize: 17,
-                      lineHeight: 1.15,
-                      letterSpacing: "0.02em",
-                      textTransform: "uppercase",
-                      backgroundImage: "linear-gradient(180deg, " + st.top + ", " + st.bottom + ")",
-                      WebkitBackgroundClip: "text",
-                      backgroundClip: "text",
-                      color: "transparent",
-                      WebkitTextStroke: "1px " + st.stroke,
-                    },
-                    children: sample,
+                  J["jsx"]("div", {
+                    className: "text-[10px] font-mono font-semibold text-foreground",
+                    style: { margin: "2px 0 6px", letterSpacing: "0.04em", textTransform: "uppercase" },
+                    children: g,
                   }),
                   J["jsx"]("div", {
-                    className: hint,
-                    children: on ? "\u2713 Applied \u00b7 click to remove" : st.name,
+                    className: "grid grid-cols-2 gap-2",
+                    children: all.filter((p) => p.g === g).map(card),
                   }),
                 ],
               },
-              st.name,
-            );
-          }),
+              g,
+            ),
+          ),
         }),
-        info &&
-          info.count > 0 &&
-          J["jsx"]("button", {
-            type: "button",
-            onClick: () => run("Clear font styles", "leoClearFontStyles()"),
-            disabled: busy,
-            className: hint,
-            style: { textDecoration: "underline", cursor: "pointer" },
-            children: "Clear all font styles from the selected layers",
-          }),
+        J["jsxs"]("div", {
+          style: { display: "flex", gap: 12 },
+          children: [
+            J["jsx"]("button", {
+              type: "button",
+              onClick: openFolder,
+              className: hint,
+              style: { textDecoration: "underline", cursor: "pointer" },
+              children: "Open font presets folder",
+            }),
+            J["jsx"]("button", {
+              type: "button",
+              onClick: () => load(true),
+              className: hint,
+              style: { textDecoration: "underline", cursor: "pointer" },
+              children: "Reload",
+            }),
+          ],
+        }),
       ],
     });
   }
