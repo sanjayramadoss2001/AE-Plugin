@@ -985,7 +985,8 @@
     });
   }
 
-  async function transcribe(file, onProgress) {
+  // options.language overrides the Caption Setup language for this run (SRT sync listens in the SRT's language).
+  async function transcribe(file, onProgress, options) {
     var status = getStatus();
     if (!status.ready) throw new Error("Offline captions are not set up yet. Download the caption model in Caption Setup first.");
     var report = typeof onProgress === "function" ? onProgress : function () {};
@@ -1017,7 +1018,7 @@
       var args = [
         "-m", modelPath(model),
         "-f", inputPath,
-        "-l", status.language || "auto",
+        "-l", (options && options.language) || status.language || "auto",
         "-t", String(threads),
         "-ml", "1",
         "-sow",

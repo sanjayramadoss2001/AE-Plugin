@@ -82887,6 +82887,17 @@ var kK = Object[_0x332234(0xf4f)],
     }
     return { cues: out, synced: out.filter((c) => c.sync).length };
   }
+  // Listen in the SRT's language, not the Caption Setup one (a Tamil setting turns English speech into Tamil text).
+  // English is recognised by its common words; anything else is left to the model's auto-detect.
+  function _leoSrtGuessLanguage(cues) {
+    const text = cues.map((c) => c.t).join(" ");
+    const letters = text.replace(/[\s\d.,!?;:"'()\[\]-]+/g, "");
+    if (!letters.length || (letters.match(/[A-Za-z]/g) || []).length / letters.length < 0.6) return "auto";
+    const common = "the you i a to and is it this that me my of in what we oh yo no yes are do be so he she they for on with was im dont its just like got he's i'm don't it's".split(" ");
+    const words = text.toLowerCase().split(/[^a-z']+/).filter(Boolean);
+    const hits = words.filter((w) => common.indexOf(w) !== -1).length;
+    return hits >= Math.max(2, words.length * 0.12) ? "en" : "auto";
+  }
   // Exports the comp audio, transcribes it on this PC, and syncs the cues to it.
   async function _leoSrtSyncToComp(cues) {
     const api = window.LeoOfflineCaptions;
@@ -82911,10 +82922,14 @@ var kK = Object[_0x332234(0xf4f)],
         fs.unlinkSync(info.path);
       } catch (e) {}
       const file = new File([bytes], info.name, { type: "audio/wav" });
-      const heard = await api.transcribe(file, (msg) => show(msg));
+      const language = _leoSrtGuessLanguage(cues);
+      const heard = await api.transcribe(file, (msg) => show(msg), { language: language });
       if (!heard || !heard.words || !heard.words.length) throw new Error("No speech was heard in this comp's audio.");
       show("Matching subtitles to the speech...");
-      return _leoSrtSyncCues(cues, heard.words);
+      const r = _leoSrtSyncCues(cues, heard.words);
+      r.heard = heard.words.map((w) => String(w.text || "").trim()).join(" ");
+      r.heardLanguage = heard.language || language;
+      return r;
     } finally {
       try {
         _0x43c87d["dismiss"](toastId);
@@ -82957,8 +82972,13 @@ var kK = Object[_0x332234(0xf4f)],
       setBusy("sync");
       try {
         const r = await _leoSrtSyncToComp(file.orig);
+        if (!r.synced) {
+          const sample = r.heard.length > 140 ? r.heard.slice(0, 140) + "..." : r.heard;
+          throw new Error(
+            "None of the subtitles matched the speech. The model heard (" + r.heardLanguage + "): “" + sample + "”",
+          );
+        }
         setLoaded({ name: file.name, cues: r.cues, orig: file.orig, synced: r.synced });
-        if (!r.synced) throw new Error("None of the subtitles matched the speech in this comp. Is it the right SRT for this video?");
         const rest = r.cues.length - r.synced;
         _0x43c87d["success"]("Synced " + r.synced + " of " + r.cues.length + " subtitles to the audio", {
           description: rest ? rest + " not heard in the audio (music, sounds) are placed between their neighbours." : "Every subtitle matched the speech.",
