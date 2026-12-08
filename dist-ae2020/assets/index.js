@@ -69128,6 +69128,7 @@ var kK = Object[_0x332234(0xf4f)],
           _0xe5ec7c = String(_0x51a3ad || "")[_0x465c16(0x79f)]();
         if (!_0x5af52d && !_0xe5ec7c) return null;
         if (/^leo comp audio/i.test(_0x5af52d)) return null;
+        if (/\.srt$/i.test(_0x5af52d)) return null;
         try {
           const _0x16f10b = await _0x5710e8(
             _0x465c16(0xff3) +
@@ -69466,6 +69467,39 @@ var kK = Object[_0x332234(0xf4f)],
       },
       _0x48f816 = async (_0x1f8fa2, _0x374d5f) => {
         var _0x345410 = _0x509683;
+        if (/\.srt$/i.test(String((_0x1f8fa2 && _0x1f8fa2.name) || ""))) {
+          try {
+            const _leoApi = window.LeoOfflineCaptions;
+            if (!_leoApi || !_leoApi.importSrt) throw new Error("Reload the panel to import SRT files.");
+            const _leoText = await new Promise((resolve, reject) => {
+              const fr = new FileReader();
+              fr.onload = () => resolve(String(fr.result || ""));
+              fr.onerror = () => reject(new Error("Couldn't read this SRT file."));
+              fr.readAsText(_0x1f8fa2, "utf-8");
+            });
+            const _leoSrt = _leoApi.importSrt(_leoText);
+            (_0x170f13(_0x1f8fa2.name),
+              _0x41f1da(null),
+              _0x2e683c(0x0),
+              _0x4298f([]),
+              _0x1f782a([]),
+              _0x3fbcd3([]),
+              _0x5f3869(null),
+              _0x3344d4(0x0),
+              _0xaa1bf4([]),
+              _0x46ea50(_0x3a5831(_0x1f8fa2.name)));
+            _0x1a14a2(_leoSrt);
+            _0x4298f(_0x114f4a(_leoSrt.words, []));
+            _0x43c87d["success"]("SRT imported", {
+              description: _leoSrt.cues + " caption" + (_leoSrt.cues === 1 ? "" : "s") + " - times start at the comp's 0:00.",
+            });
+          } catch (_leoSrtErr) {
+            _0x43c87d["error"]("SRT import failed", {
+              description: _leoSrtErr && _leoSrtErr.message ? _leoSrtErr.message : String(_leoSrtErr),
+            });
+          }
+          return;
+        }
         const _0x4b99d8 = _0x4a16a5(_0x1f8fa2);
         if (_0x4b99d8) {
           _0x43c87d["error"](_0x345410(0x864), { description: _0x4b99d8 });
@@ -71538,6 +71572,24 @@ var kK = Object[_0x332234(0xf4f)],
                     }),
                   ],
                 }),
+              }),
+              _0xf553ed["jsxs"]("label", {
+                title: "Turn an .srt subtitle file into caption layers (no transcription)",
+                className:
+                  "flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-cyan-300/18 bg-[linear-gradient(180deg,hsl(220_18%_15%_/_0.94),hsl(220_18%_13%_/_0.98))] py-2.5 text-[11px] font-mono font-semibold text-foreground",
+                children: [
+                  _0xf553ed["jsx"]("input", {
+                    type: "file",
+                    accept: ".srt",
+                    className: "hidden",
+                    onChange: (e) => {
+                      const f = e.target.files && e.target.files[0];
+                      e.target.value = "";
+                      if (f) _0x48f816(f);
+                    },
+                  }),
+                  "Import SRT file",
+                ],
               }),
               false &&
                 _0xf553ed[_0x509683(0x72a)](_0x509683(0x487), {
